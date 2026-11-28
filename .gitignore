@@ -1,0 +1,8 @@
+# 평문·키가 저장소에 들어오는 사고 방지
+*.md
+!README.md
+*.txt
+*.key
+plain/
+local/
+tmp*/
