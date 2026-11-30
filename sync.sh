@@ -53,8 +53,8 @@ indexFile="$tmpDir/plain/INDEX.md"
   echo "# agent-kit INDEX (자동 생성, 수정 금지)"
   echo "source: $headSha"
   echo
-  echo "| id | type | net | title | tags | updated |"
-  echo "|---|---|---|---|---|---|"
+  echo "| id | type | net | title | tags | updated | path |"
+  echo "|---|---|---|---|---|---|---|"
 } > "$indexFile"
 
 for mdFile in "$tmpDir"/plain/*.md; do
@@ -66,7 +66,18 @@ for mdFile in "$tmpDir"/plain/*.md; do
   case "$entryType" in skill|knowledge|journal) ;; *) echo "ERR: type 오류($entryType): $entryId"; exit 1;; esac
   case "$entryNet"  in comsol|tcad|all) ;;        *) echo "ERR: net 오류($entryNet): $entryId"; exit 1;; esac
 
-  echo "| $entryId | $entryType | $entryNet | $entryTitle | $(getField "$mdFile" tags) | $(getField "$mdFile" updated) |" >> "$indexFile"
+  # 폴더: folder 필드가 있으면 plain/<folder>/<name 또는 id>.md 로 둔다 (없으면 plain/<id>.md 그대로)
+  entryFolder="$(getField "$mdFile" folder)"
+  entryPath="$entryId.md"
+  if [ -n "$entryFolder" ]; then
+    [[ "$entryFolder" =~ ^[a-z0-9-]+(/[a-z0-9-]+)*$ ]] || { echo "ERR: folder 오류($entryFolder): $entryId"; exit 1; }
+    fileStem="$(getField "$mdFile" name)"; fileStem="${fileStem:-$entryId}"
+    [[ "$fileStem" =~ ^[a-z0-9-]+$ ]] || { echo "ERR: name 오류($fileStem): $entryId"; exit 1; }
+    entryPath="$entryFolder/$fileStem.md"
+    [ -e "$tmpDir/plain/$entryPath" ] && { echo "ERR: path 중복: $entryPath"; exit 1; }
+  fi
+
+  echo "| $entryId | $entryType | $entryNet | $entryTitle | $(getField "$mdFile" tags) | $(getField "$mdFile" updated) | $entryPath |" >> "$indexFile"
   entryCount=$((entryCount + 1))
 
   # 스킬: skills/<net>/<name>/SKILL.md (머리말 제거한 본문)
@@ -77,6 +88,11 @@ for mdFile in "$tmpDir"/plain/*.md; do
     mkdir -p "$tmpDir/skills/$entryNet/$skillName"
     getBody "$mdFile" > "$tmpDir/skills/$entryNet/$skillName/SKILL.md"
     skillCount=$((skillCount + 1))
+  fi
+
+  if [ "$entryPath" != "$entryId.md" ]; then
+    mkdir -p "$tmpDir/plain/$(dirname "$entryPath")"
+    mv "$mdFile" "$tmpDir/plain/$entryPath"
   fi
 done
 cp "$repoDir/update.sh" "$tmpDir/update.sh"
