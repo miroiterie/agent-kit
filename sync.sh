@@ -3,6 +3,7 @@
 # 사용: ./sync.sh            최신 main 반영
 #       ./sync.sh <commitSha> 지정 SHA로 고정 반영
 # 흐름: 외부 checkout -> vault/*.age 복호화 -> 검증 -> 사내 GitHub로 push -> PC 스킬 설치
+# 사내 저장소 구조: plain/(평문+INDEX) skills/<net>/<name>/SKILL.md local/<net>/(에이전트 기록) update.sh
 # 실패하면 사내 저장소는 건드리지 않음. local/ 폴더는 절대 건드리지 않음
 set -euo pipefail
 umask 077
@@ -38,7 +39,7 @@ fi
 mkdir -p "$HOME/.agent-kit"
 tmpDir="$(mktemp -d "$HOME/.agent-kit/tmp.XXXXXX")"
 trap 'rm -rf "$tmpDir"' EXIT
-mkdir -p "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/bundles"
+mkdir -p "$tmpDir/plain" "$tmpDir/skills"
 for encFile in vault/*.age; do
   [ -e "$encFile" ] || continue
   "$ageBin" -d -i "$keyFile" -o "$tmpDir/plain/$(basename "$encFile" .age).md" "$encFile" \
@@ -46,9 +47,8 @@ for encFile in vault/*.age; do
 done
 
 # 3) 검증 + 산출물 생성
-entryCount=0; skillCount=0; tcadCount=0
+entryCount=0; skillCount=0
 indexFile="$tmpDir/plain/INDEX.md"
-bundleFile="$tmpDir/bundles/tcad-bundle.md"
 {
   echo "# agent-kit INDEX (자동 생성, 수정 금지)"
   echo "source: $headSha"
@@ -56,10 +56,6 @@ bundleFile="$tmpDir/bundles/tcad-bundle.md"
   echo "| id | type | net | title | tags | updated |"
   echo "|---|---|---|---|---|---|"
 } > "$indexFile"
-{
-  echo "# TCAD bundle (자동 생성, 수정 금지)"
-  echo "source: $headSha"
-} > "$bundleFile"
 
 for mdFile in "$tmpDir"/plain/*.md; do
   [ "$mdFile" = "$indexFile" ] && continue
@@ -73,33 +69,30 @@ for mdFile in "$tmpDir"/plain/*.md; do
   echo "| $entryId | $entryType | $entryNet | $entryTitle | $(getField "$mdFile" tags) | $(getField "$mdFile" updated) |" >> "$indexFile"
   entryCount=$((entryCount + 1))
 
-  # 스킬: net comsol|all 만 skills/ 로 (PC·COMSOL망 에이전트용)
-  if [ "$entryType" = "skill" ] && [ "$entryNet" != "tcad" ]; then
+  # 스킬: skills/<net>/<name>/SKILL.md (머리말 제거한 본문)
+  if [ "$entryType" = "skill" ]; then
     skillName="$(getField "$mdFile" name)"
     [ -n "$skillName" ] || { echo "ERR: skill 항목에 name 없음: $entryId"; exit 1; }
-    mkdir -p "$tmpDir/skills/$skillName"
-    getBody "$mdFile" > "$tmpDir/skills/$skillName/SKILL.md"
+    [ -e "$tmpDir/skills/$entryNet/$skillName" ] && { echo "ERR: skill 이름 중복: $skillName"; exit 1; }
+    mkdir -p "$tmpDir/skills/$entryNet/$skillName"
+    getBody "$mdFile" > "$tmpDir/skills/$entryNet/$skillName/SKILL.md"
     skillCount=$((skillCount + 1))
-  fi
-
-  # TCAD 번들: net tcad|all
-  if [ "$entryNet" != "comsol" ]; then
-    { echo; echo "---"; echo; echo "## $entryTitle ($entryId)"; echo; getBody "$mdFile"; } >> "$bundleFile"
-    tcadCount=$((tcadCount + 1))
   fi
 done
 cp "$repoDir/update.sh" "$tmpDir/update.sh"
 
-# 4) 사내 저장소에 반영 후 push (plain, skills, bundles, update.sh 만 교체)
+# 4) 사내 저장소에 반영 후 push (plain, skills, update.sh 만 교체)
 cd "$internalDir"
 if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
   git checkout -q main 2>/dev/null || git checkout -q -b main origin/main
   git pull -q --rebase origin main
 fi
-rm -rf plain skills bundles
-cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/bundles" "$tmpDir/update.sh" .
-mkdir -p local && [ -e local/.gitkeep ] || touch local/.gitkeep
-git add -A plain skills bundles update.sh local/.gitkeep
+rm -rf plain skills
+cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/update.sh" .
+for netName in comsol tcad; do
+  mkdir -p "local/$netName"; [ -e "local/$netName/.gitkeep" ] || touch "local/$netName/.gitkeep"
+done
+git add -A plain skills update.sh local/comsol/.gitkeep local/tcad/.gitkeep
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
@@ -108,13 +101,12 @@ else
   echo "사내 저장소: push 완료"
 fi
 
-# 5) 로컬 PC 스킬 설치
+# 5) 로컬 PC 스킬 설치 (모든 net)
 mkdir -p "$pcSkillDir"
-for skillPath in "$internalDir"/skills/*/; do
+for skillPath in "$internalDir"/skills/*/*/; do
   [ -d "$skillPath" ] || continue
   mkdir -p "$pcSkillDir/$(basename "$skillPath")"
   cp "$skillPath/SKILL.md" "$pcSkillDir/$(basename "$skillPath")/SKILL.md"
 done
 
-echo "OK source=$headSha entries=$entryCount skills=$skillCount tcad=$tcadCount"
-echo "TCAD 번들: $internalDir/bundles/tcad-bundle.md"
+echo "OK source=$headSha entries=$entryCount skills=$skillCount"
