@@ -2,17 +2,16 @@
 # agent-kit sync (사내 로컬 PC 전용)
 # 사용: ./sync.sh            최신 main 반영
 #       ./sync.sh <commitSha> 지정 SHA로 고정 반영
-# 흐름: 외부 checkout -> vault/*.age 복호화 -> 검증 -> 사내 GitHub로 push -> PC 스킬 설치
-# 사내 저장소 구조: plain/(평문+INDEX) skills/<net>/<name>/SKILL.md local/<net>/(에이전트 기록) update.sh
-# 실패하면 사내 저장소는 건드리지 않음. local/ 폴더는 절대 건드리지 않음
+# 흐름: 외부 checkout -> vault/*.age 복호화 -> 검증 -> 사내 미러로 push -> PC 스킬 설치(update.sh all)
+# 사내 미러 구조: plain/(평문+INDEX) skills/<net>/<name>/SKILL.md update.sh  (읽기 전용 미러)
+# 에이전트 기록과 사내 스킬은 별도 site 저장소에 있다. 이 스크립트는 plain, skills, update.sh 만 바꾼다
 set -euo pipefail
 umask 077
 
 # ===== 설정 (필요 시 이 블록만 수정) =====
 keyFile="$HOME/.agent-kit/key.txt"
 ageBin="$HOME/bin/age"
-internalDir="$HOME/agent-kit-internal"      # 사내 GitHub private 저장소 clone 위치
-pcSkillDir="$HOME/.config/opencode/skills"  # 로컬 PC 에이전트 스킬 폴더
+internalDir="$HOME/agent-kit-internal"      # 사내 GitHub 미러 저장소 clone 위치
 # =========================================
 
 repoDir="$(cd "$(dirname "$0")" && pwd)"
@@ -105,10 +104,7 @@ if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
 fi
 rm -rf plain skills
 cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/update.sh" .
-for netName in comsol tcad; do
-  mkdir -p "local/$netName"; [ -e "local/$netName/.gitkeep" ] || touch "local/$netName/.gitkeep"
-done
-git add -A plain skills update.sh local/comsol/.gitkeep local/tcad/.gitkeep
+git add -A plain skills update.sh
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
@@ -117,12 +113,7 @@ else
   echo "사내 저장소: push 완료"
 fi
 
-# 5) 로컬 PC 스킬 설치 (모든 net)
-mkdir -p "$pcSkillDir"
-for skillPath in "$internalDir"/skills/*/*/; do
-  [ -d "$skillPath" ] || continue
-  mkdir -p "$pcSkillDir/$(basename "$skillPath")"
-  cp "$skillPath/SKILL.md" "$pcSkillDir/$(basename "$skillPath")/SKILL.md"
-done
+# 5) 로컬 PC 스킬 설치 (모든 net, site 스킬 포함)
+bash "$internalDir/update.sh" all
 
 echo "OK source=$headSha entries=$entryCount skills=$skillCount"
