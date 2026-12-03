@@ -6,3 +6,4 @@
 plain/
 local/
 tmp*/
+!AGENTS.md
