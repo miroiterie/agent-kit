@@ -59,6 +59,8 @@ date: <YYYY-MM-DD>
 
 ## 4. 암호화와 PR
 
+git 규칙 전체(브랜치, 충돌, 하지 않는 명령)는 항목 "git 작업 스킬" 8장, 6장, 9장에 있다. 아래가 그 요약이다. 다르면 항목을 따른다.
+
 1. 암호화: `./seal.sh --proposal $HOME/agent-kit-plain/new/<id>.md [...]`
 2. 확인: `git status --short`에 `proposals/*.age` 말고 다른 파일이 없어야 한다.
 3. 커밋 메시지는 `proposal` 한 단어.
