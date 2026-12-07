@@ -3,8 +3,8 @@
 # 사용: ./sync.sh            최신 main 반영
 #       ./sync.sh <commitSha> 지정 SHA로 고정 반영
 # 흐름: 외부 checkout -> vault/*.age 복호화 -> 검증 -> 사내 미러로 push -> PC 스킬 설치(update.sh all)
-# 사내 미러 구조: plain/(평문+INDEX) skills/<net>/<name>/SKILL.md update.sh  (읽기 전용 미러)
-# 에이전트 기록과 사내 스킬은 별도 site 저장소에 있다. 이 스크립트는 plain, skills, update.sh, .gitattributes 만 바꾼다
+# 사내 미러 구조: plain/(평문+INDEX) sim-stack/(시뮬 스택 계층 원본) skills/<net>/<name>/SKILL.md update.sh  (읽기 전용 미러)
+# 에이전트 기록과 사내 스킬은 별도 site 저장소에 있다. 이 스크립트는 plain, sim-stack, skills, update.sh, .gitattributes 만 바꾼다
 set -euo pipefail
 umask 077
 
@@ -38,7 +38,7 @@ fi
 mkdir -p "$HOME/.agent-kit"
 tmpDir="$(mktemp -d "$HOME/.agent-kit/tmp.XXXXXX")"
 trap 'rm -rf "$tmpDir"' EXIT
-mkdir -p "$tmpDir/plain" "$tmpDir/skills"
+mkdir -p "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/sim-stack"
 for encFile in vault/*.age; do
   [ -e "$encFile" ] || continue
   "$ageBin" -d -i "$keyFile" -o "$tmpDir/plain/$(basename "$encFile" .age).md" "$encFile" \
@@ -66,6 +66,7 @@ for mdFile in "$tmpDir"/plain/*.md; do
   case "$entryNet"  in comsol|tcad|all) ;;        *) echo "ERR: net 오류($entryNet): $entryId"; exit 1;; esac
 
   # 폴더: folder 필드가 있으면 plain/<folder>/<name 또는 id>.md 로 둔다 (없으면 plain/<id>.md 그대로)
+  # folder가 sim-stack 으로 시작하면 plain/ 대신 미러 루트의 sim-stack/ 아래에 둔다 (INDEX path는 ../sim-stack/...)
   entryFolder="$(getField "$mdFile" folder)"
   entryPath="$entryId.md"
   if [ -n "$entryFolder" ]; then
@@ -73,6 +74,7 @@ for mdFile in "$tmpDir"/plain/*.md; do
     fileStem="$(getField "$mdFile" name)"; fileStem="${fileStem:-$entryId}"
     [[ "$fileStem" =~ ^[a-z0-9-]+$ ]] || { echo "ERR: name 오류($fileStem): $entryId"; exit 1; }
     entryPath="$entryFolder/$fileStem.md"
+    case "$entryFolder" in sim-stack|sim-stack/*) entryPath="../$entryPath";; esac
     [ -e "$tmpDir/plain/$entryPath" ] && { echo "ERR: path 중복: $entryPath"; exit 1; }
   fi
 
@@ -98,16 +100,16 @@ done
 tr -d '\r' < "$repoDir/update.sh" > "$tmpDir/update.sh"
 chmod +x "$tmpDir/update.sh"
 
-# 4) 사내 저장소에 반영 후 push (plain, skills, update.sh, .gitattributes 만 교체)
+# 4) 사내 저장소에 반영 후 push (plain, sim-stack, skills, update.sh, .gitattributes 만 교체)
 cd "$internalDir"
 if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
   git checkout -q main 2>/dev/null || git checkout -q -b main origin/main
   git pull -q --rebase origin main
 fi
-rm -rf plain skills
-cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/update.sh" .
+rm -rf plain skills sim-stack
+cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/sim-stack" "$tmpDir/update.sh" .
 printf '* text=auto eol=lf\n' > .gitattributes
-git add -A plain skills update.sh .gitattributes
+git add -A plain skills sim-stack update.sh .gitattributes
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
