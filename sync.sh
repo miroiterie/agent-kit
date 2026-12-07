@@ -48,11 +48,12 @@ done
 
 # 3) 검증 + 산출물 생성
 # 위치 규칙 (미러 루트 기준):
-#   folder가 sim-stack/, common/, projects/ 로 시작 -> <folder>/<name 또는 id>.md
-#   folder가 그 밖의 값(옛 과제 폴더)               -> projects/<folder>/<name 또는 id>.md
+#   type skill                      -> skills/<net>/<name>/SKILL.md 하나만 (folder는 쓰지 않는다. 사본 없음)
+#   folder가 sim-stack/, common/, projects/, skills/ 로 시작 -> <folder>/<name 또는 id>.md
+#   folder가 그 밖의 값(옛 과제 폴더)                       -> projects/<folder>/<name 또는 id>.md
 #   folder 없음: 변경 기록 journal -> common/changelog/<id>.md
 #                net all            -> common/<name 또는 id>.md
-#                net comsol, tcad   -> sim-stack/skills/<net>/<name 또는 id>.md
+#                net comsol, tcad   -> skills/<net>/<name 또는 id>.md
 entryCount=0; skillCount=0
 indexFile="$outDir/INDEX.md"
 {
@@ -77,7 +78,7 @@ for mdFile in "$rawDir"/*.md; do
   if [ -n "$entryFolder" ]; then
     [[ "$entryFolder" =~ ^[a-z0-9-]+(/[a-z0-9-]+)*$ ]] || { echo "ERR: folder 오류($entryFolder): $entryId"; exit 1; }
     case "$entryFolder" in
-      sim-stack|sim-stack/*|common|common/*|projects|projects/*) ;;
+      sim-stack|sim-stack/*|common|common/*|projects|projects/*|skills/*) ;;
       *) entryFolder="projects/$entryFolder";;
     esac
   elif [ "$entryType" = "journal" ] && [[ "$entryTitle" == "agent-kit 변경 기록"* ]]; then
@@ -85,9 +86,12 @@ for mdFile in "$rawDir"/*.md; do
   elif [ "$entryNet" = "all" ]; then
     entryFolder="common"
   else
-    entryFolder="sim-stack/skills/$entryNet"
+    entryFolder="skills/$entryNet"
   fi
   entryPath="$entryFolder/$fileStem.md"
+  if [ "$entryType" = "skill" ]; then
+    entryPath="skills/$entryNet/$(getField "$mdFile" name)/SKILL.md"
+  fi
   [ -e "$outDir/$entryPath" ] && { echo "ERR: path 중복: $entryPath ($entryId)"; exit 1; }
 
   echo "| $entryId | $entryType | $entryNet | $entryTitle | $(getField "$mdFile" tags) | $(getField "$mdFile" updated) | $entryPath |" >> "$indexFile"
@@ -103,8 +107,10 @@ for mdFile in "$rawDir"/*.md; do
     skillCount=$((skillCount + 1))
   fi
 
-  mkdir -p "$outDir/$entryFolder"
-  cp "$mdFile" "$outDir/$entryPath"
+  if [ "$entryType" != "skill" ]; then
+    mkdir -p "$outDir/$entryFolder"
+    cp "$mdFile" "$outDir/$entryPath"
+  fi
 done
 # 줄끝은 LF로 고정한다 (Windows checkout의 CRLF가 사내 미러로 가지 않게)
 tr -d '\r' < "$repoDir/update.sh" > "$outDir/update.sh"
@@ -119,7 +125,10 @@ fi
 rm -rf plain sim-stack common projects skills INDEX.md
 cp -r "$outDir"/. .
 printf '* text=auto eol=lf\n' > .gitattributes
-git add -A plain sim-stack common projects skills INDEX.md update.sh .gitattributes
+for addPath in plain sim-stack common projects skills INDEX.md update.sh .gitattributes; do
+  # 있거나(새로 씀) git에 남아 있으면(지울 것) add. 둘 다 아니면 건너뛴다
+  if [ -e "$addPath" ] || [ -n "$(git ls-files -- "$addPath" | head -1)" ]; then git add -A -- "$addPath"; fi
+done
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
