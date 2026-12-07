@@ -4,7 +4,7 @@
 #       ./sync.sh <commitSha> 지정 SHA로 고정 반영
 # 흐름: 외부 checkout -> vault/*.age 복호화 -> 검증 -> 사내 미러로 push -> PC 스킬 설치(update.sh all)
 # 사내 미러 구조: plain/(평문+INDEX) skills/<net>/<name>/SKILL.md update.sh  (읽기 전용 미러)
-# 에이전트 기록과 사내 스킬은 별도 site 저장소에 있다. 이 스크립트는 plain, skills, update.sh 만 바꾼다
+# 에이전트 기록과 사내 스킬은 별도 site 저장소에 있다. 이 스크립트는 plain, skills, update.sh, .gitattributes 만 바꾼다
 set -euo pipefail
 umask 077
 
@@ -94,9 +94,11 @@ for mdFile in "$tmpDir"/plain/*.md; do
     mv "$mdFile" "$tmpDir/plain/$entryPath"
   fi
 done
-cp "$repoDir/update.sh" "$tmpDir/update.sh"
+# 줄끝은 LF로 고정한다 (Windows checkout의 CRLF가 사내 미러로 가지 않게)
+tr -d '\r' < "$repoDir/update.sh" > "$tmpDir/update.sh"
+chmod +x "$tmpDir/update.sh"
 
-# 4) 사내 저장소에 반영 후 push (plain, skills, update.sh 만 교체)
+# 4) 사내 저장소에 반영 후 push (plain, skills, update.sh, .gitattributes 만 교체)
 cd "$internalDir"
 if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
   git checkout -q main 2>/dev/null || git checkout -q -b main origin/main
@@ -104,7 +106,8 @@ if git ls-remote --exit-code --heads origin main >/dev/null 2>&1; then
 fi
 rm -rf plain skills
 cp -r "$tmpDir/plain" "$tmpDir/skills" "$tmpDir/update.sh" .
-git add -A plain skills update.sh
+printf '* text=auto eol=lf\n' > .gitattributes
+git add -A plain skills update.sh .gitattributes
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
