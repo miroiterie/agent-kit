@@ -21,9 +21,9 @@ targetSha="${1:-}"
 [ -x "$ageBin" ]  || { echo "ERR: age 실행 파일 없음: $ageBin"; exit 1; }
 [ -d "$internalDir/.git" ] || { echo "ERR: 사내 저장소 clone 없음: $internalDir"; exit 1; }
 
-# 머리말(첫 --- 블록)에서 필드 하나 읽기 / 머리말 제거한 본문 출력
-getField() { awk -v k="$2" 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{exit} f&&index($0,k": ")==1{print substr($0,length(k)+3);exit}' "$1"; }
-getBody()  { awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{f=0;b=1;next} b' "$1"; }
+# 속도: Windows(Git Bash)에서는 프로세스 하나 띄우는 데 0.5초 이상 걸린다.
+# 그래서 항목마다 도는 부분은 bash 내장 기능(mapfile, printf, 변수 치환)만 쓴다. 외부 명령은 항목 수와 상관없이 몇 번만 부른다.
+# 복호화 결과는 캐시($HOME/.agent-kit/cache/<id>.md)에 두고 .age가 바뀐 것만 다시 푼다.
 
 # 1) 외부 저장소 반영
 cd "$repoDir"
@@ -34,17 +34,32 @@ if [ -n "$targetSha" ] && [[ "$headSha" != "$targetSha"* ]]; then
   echo "ERR: SHA 불일치 (요청 $targetSha / 실제 $headSha)"; exit 1
 fi
 
-# 2) 복호화 (raw/ 에 id.md 로 푼다. raw/ 는 미러에 올리지 않는다)
+# 2) 복호화 (캐시: .age가 캐시보다 새로우면 다시 푼다)
 mkdir -p "$HOME/.agent-kit"
 tmpDir="$(mktemp -d "$HOME/.agent-kit/tmp.XXXXXX")"
 trap 'rm -rf "$tmpDir"' EXIT
-rawDir="$tmpDir/raw"; outDir="$tmpDir/out"
-mkdir -p "$rawDir" "$outDir/skills"
+cacheDir="$HOME/.agent-kit/cache"; outDir="$tmpDir/out"
+mkdir -p "$cacheDir" "$outDir/skills"
+declare -A liveIds=()
+idList=(); decrypted=0
 for encFile in vault/*.age; do
   [ -e "$encFile" ] || continue
-  "$ageBin" -d -i "$keyFile" -o "$rawDir/$(basename "$encFile" .age).md" "$encFile" \
-    || { echo "ERR: 복호화 실패: $encFile"; exit 1; }
+  entryId="${encFile##*/}"; entryId="${entryId%.age}"
+  cacheFile="$cacheDir/$entryId.md"
+  if [ ! -f "$cacheFile" ] || [ "$encFile" -nt "$cacheFile" ]; then
+    "$ageBin" -d -i "$keyFile" -o "$cacheFile" "$encFile" \
+      || { rm -f "$cacheFile"; echo "ERR: 복호화 실패: $encFile"; exit 1; }
+    decrypted=$((decrypted + 1))
+  fi
+  liveIds[$entryId]=1; idList+=("$entryId")
 done
+staleFiles=()
+for cacheFile in "$cacheDir"/*.md; do
+  [ -e "$cacheFile" ] || continue
+  entryId="${cacheFile##*/}"; entryId="${entryId%.md}"
+  [ -n "${liveIds[$entryId]-}" ] || staleFiles+=("$cacheFile")
+done
+[ ${#staleFiles[@]} -eq 0 ] || rm -f "${staleFiles[@]}"
 
 # 3) 검증 + 산출물 생성
 # 위치 규칙 (미러 루트 기준):
@@ -54,26 +69,34 @@ done
 #   folder 없음: 변경 기록 journal -> common/changelog/<id>.md
 #                net all            -> common/<name 또는 id>.md
 #                net comsol, tcad   -> skills/<net>/<name 또는 id>.md
+# 3-1) 머리말 읽기와 경로 정하기 (쓰기는 3-3에서 한 번에)
 entryCount=0; skillCount=0
-indexFile="$outDir/INDEX.md"
-{
-  echo "# agent-kit INDEX (자동 생성, 수정 금지)"
-  echo "source: $headSha"
-  echo
-  echo "| id | type | net | title | tags | updated | path |"
-  echo "|---|---|---|---|---|---|---|"
-} > "$indexFile"
-
-for mdFile in "$rawDir"/*.md; do
-  entryId="$(basename "$mdFile" .md)"
-  entryType="$(getField "$mdFile" type)"
-  entryNet="$(getField "$mdFile" net)"
-  entryTitle="$(getField "$mdFile" title)"
+indexLines=("# agent-kit INDEX (자동 생성, 수정 금지)" "source: $headSha" "" "| id | type | net | title | tags | updated | path |" "|---|---|---|---|---|---|---|")
+declare -A usedPath=() needDir=()
+outPaths=(); outTypes=(); outBodyStart=()
+for entryId in "${idList[@]}"; do
+  mapfile -t lines < "$cacheDir/$entryId.md"
+  # 머리말(첫 --- 블록)에서 필드를 읽는다. 같은 키가 둘이면 앞의 것을 쓴다
+  entryType=""; entryNet=""; entryTitle=""; entryFolder=""; entryName=""; entryTags=""; entryUpdated=""; bodyStart=-1
+  if [ "${lines[0]-}" = "---" ]; then
+    for ((i = 1; i < ${#lines[@]}; i++)); do
+      line="${lines[i]}"
+      if [ "$line" = "---" ]; then bodyStart=$((i + 1)); break; fi
+      case "$line" in
+        "type: "*)    [ -n "$entryType" ]    || entryType="${line#type: }";;
+        "net: "*)     [ -n "$entryNet" ]     || entryNet="${line#net: }";;
+        "title: "*)   [ -n "$entryTitle" ]   || entryTitle="${line#title: }";;
+        "folder: "*)  [ -n "$entryFolder" ]  || entryFolder="${line#folder: }";;
+        "name: "*)    [ -n "$entryName" ]    || entryName="${line#name: }";;
+        "tags: "*)    [ -n "$entryTags" ]    || entryTags="${line#tags: }";;
+        "updated: "*) [ -n "$entryUpdated" ] || entryUpdated="${line#updated: }";;
+      esac
+    done
+  fi
   case "$entryType" in skill|knowledge|journal) ;; *) echo "ERR: type 오류($entryType): $entryId"; exit 1;; esac
   case "$entryNet"  in comsol|tcad|all) ;;        *) echo "ERR: net 오류($entryNet): $entryId"; exit 1;; esac
 
-  entryFolder="$(getField "$mdFile" folder)"
-  fileStem="$(getField "$mdFile" name)"
+  fileStem="$entryName"
   [[ "$fileStem" =~ ^[a-z0-9-]+$ ]] || fileStem="$entryId"
   if [ -n "$entryFolder" ]; then
     [[ "$entryFolder" =~ ^[a-z0-9-]+(/[a-z0-9-]+)*$ ]] || { echo "ERR: folder 오류($entryFolder): $entryId"; exit 1; }
@@ -90,30 +113,47 @@ for mdFile in "$rawDir"/*.md; do
   fi
   entryPath="$entryFolder/$fileStem.md"
   if [ "$entryType" = "skill" ]; then
-    entryPath="skills/$entryNet/$(getField "$mdFile" name)/SKILL.md"
+    entryPath="skills/$entryNet/$entryName/SKILL.md"
   fi
-  [ -e "$outDir/$entryPath" ] && { echo "ERR: path 중복: $entryPath ($entryId)"; exit 1; }
+  [ -z "${usedPath[$entryPath]-}" ] || { echo "ERR: path 중복: $entryPath ($entryId)"; exit 1; }
+  usedPath[$entryPath]=1
 
-  echo "| $entryId | $entryType | $entryNet | $entryTitle | $(getField "$mdFile" tags) | $(getField "$mdFile" updated) | $entryPath |" >> "$indexFile"
+  indexLines+=("| $entryId | $entryType | $entryNet | $entryTitle | $entryTags | $entryUpdated | $entryPath |")
   entryCount=$((entryCount + 1))
 
-  # 스킬: skills/<net>/<name>/SKILL.md (머리말 제거한 본문)
   if [ "$entryType" = "skill" ]; then
-    skillName="$(getField "$mdFile" name)"
-    [ -n "$skillName" ] || { echo "ERR: skill 항목에 name 없음: $entryId"; exit 1; }
-    [ -e "$outDir/skills/$entryNet/$skillName" ] && { echo "ERR: skill 이름 중복: $skillName"; exit 1; }
-    mkdir -p "$outDir/skills/$entryNet/$skillName"
-    getBody "$mdFile" > "$outDir/skills/$entryNet/$skillName/SKILL.md"
+    [ -n "$entryName" ] || { echo "ERR: skill 항목에 name 없음: $entryId"; exit 1; }
+    needDir["$outDir/skills/$entryNet/$entryName"]=1
     skillCount=$((skillCount + 1))
+  else
+    needDir["$outDir/$entryFolder"]=1
   fi
+  outPaths+=("$entryPath"); outTypes+=("$entryType"); outBodyStart+=("$bodyStart")
+done
 
-  if [ "$entryType" != "skill" ]; then
-    mkdir -p "$outDir/$entryFolder"
-    cp "$mdFile" "$outDir/$entryPath"
+# 3-2) 폴더는 한 번에 만든다
+[ ${#needDir[@]} -eq 0 ] || mkdir -p "${!needDir[@]}"
+
+# 3-3) 쓰기 (bash 내장만. 스킬은 머리말을 뺀 본문, 나머지는 바이트 그대로)
+printf '%s\n' "${indexLines[@]}" > "$outDir/INDEX.md"
+for ((n = 0; n < ${#idList[@]}; n++)); do
+  srcFile="$cacheDir/${idList[n]}.md"
+  if [ "${outTypes[n]}" = "skill" ]; then
+    mapfile -t lines < "$srcFile"
+    bodyStart="${outBodyStart[n]}"
+    if [ "$bodyStart" -ge 0 ] && [ "$bodyStart" -lt ${#lines[@]} ]; then
+      printf '%s\n' "${lines[@]:bodyStart}" > "$outDir/${outPaths[n]}"
+    else
+      : > "$outDir/${outPaths[n]}"
+    fi
+  else
+    mapfile rawLines < "$srcFile"
+    printf '%s' "${rawLines[@]}" > "$outDir/${outPaths[n]}"
   fi
 done
 # 줄끝은 LF로 고정한다 (Windows checkout의 CRLF가 사내 미러로 가지 않게)
-tr -d '\r' < "$repoDir/update.sh" > "$outDir/update.sh"
+mapfile -t updLines < "$repoDir/update.sh"
+printf '%s\n' "${updLines[@]%$'\r'}" > "$outDir/update.sh"
 chmod +x "$outDir/update.sh"
 
 # 4) 사내 저장소에 반영 후 push (INDEX.md, sim-stack, common, projects, skills, update.sh, .gitattributes 만 교체. 옛 plain/은 지운다)
@@ -125,10 +165,13 @@ fi
 rm -rf plain sim-stack common projects skills INDEX.md
 cp -r "$outDir"/. .
 printf '* text=auto eol=lf\n' > .gitattributes
+addPaths=(); gonePaths=()
 for addPath in plain sim-stack common projects skills INDEX.md update.sh .gitattributes; do
-  # 있거나(새로 씀) git에 남아 있으면(지울 것) add. 둘 다 아니면 건너뛴다
-  if [ -e "$addPath" ] || [ -n "$(git ls-files -- "$addPath" | head -1)" ]; then git add -A -- "$addPath"; fi
+  if [ -e "$addPath" ]; then addPaths+=("$addPath"); else gonePaths+=("$addPath"); fi
 done
+git add -A -- "${addPaths[@]}"
+# 없어진 경로(옛 plain/ 등)는 git에 남아 있으면 지운 것으로 올린다. 없으면 아무 일도 하지 않는다
+[ ${#gonePaths[@]} -eq 0 ] || git rm -r -q --cached --ignore-unmatch -- "${gonePaths[@]}" >/dev/null
 if git diff --cached --quiet; then
   echo "사내 저장소: 변경 없음"
 else
