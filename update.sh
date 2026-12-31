@@ -2,6 +2,7 @@
 # agent-kit update (COMSOL망·TCAD망 에이전트용, 미러 저장소 안에서 실행)
 # 사용: ./update.sh comsol | tcad | all
 # 동작: 미러 pull -> site 저장소 fetch -> 미러 스킬 설치 -> site 스킬 설치 (origin/main = merge된 것만)
+# site 폴더: 미러는 skills/{comsol,tcad,all}, site는 skills/{comsol,tcad,common}. 그래서 site에서는 all을 common으로 읽는다
 # site 스킬 규칙: 이름은 site- 로 시작, 미러 스킬과 이름이 겹치면 설치하지 않음
 set -euo pipefail
 
@@ -57,6 +58,7 @@ if [ -f "$siteFile" ]; then
     fi
     siteSrc=(); siteDst=()
     for netDir in $netList; do
+      if [ "$netDir" = "all" ]; then netDir="common"; fi
       for skillPath in "$tmpDir/skills/$netDir"/*/; do
         [ -d "$skillPath" ] || continue
         skillName="${skillPath%/}"; skillName="${skillName##*/}"
